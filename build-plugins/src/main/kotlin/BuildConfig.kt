@@ -21,6 +21,13 @@ fun Project.getGitCommitCount(): Int = try {
     BuildConfig.VERSION_CODE
 }
 
+// Manual version code override for special-purpose builds, such as replacing a
+// preinstalled system package whose version code is far above the commit count.
+fun Project.getVersionCode(): Int {
+    val manualVersionCode = findProperty("VERSION_CODE")?.toString()?.toIntOrNull()
+    return manualVersionCode ?: getGitCommitCount()
+}
+
 // Get git commit hash safely, compatible with configuration cache
 fun Project.getGitHash(): String = try {
     providers.exec {
