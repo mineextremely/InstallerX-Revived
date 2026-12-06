@@ -33,5 +33,6 @@ keystore/
 .DS_Store
 /.agents
 CLAUDE.md
+*.zip
 /logs
 /GithubActionsLogs/
