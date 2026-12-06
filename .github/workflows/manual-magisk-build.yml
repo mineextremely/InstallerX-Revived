@@ -6,6 +6,12 @@
 # the system package manager. The artifact is meant to be consumed only by the
 # Magisk module, never distributed as a normal app release.
 #
+# The job assembles a flashable module from the template in magisk/aosp/,
+# uploads it as the magisk-module-aosp artifact and, on main with the dedicated
+# signing key present, publishes it to the rolling `magisk-aosp-dev`
+# pre-release tag and refreshes magisk/aosp/update.json so the Magisk app can
+# offer updates. See magisk/README.md for the update channel.
+#
 # Triggered by pushes to main that touch application or build inputs, and
 # manually from the Actions tab.
 name: Magisk Module APK Build
@@ -32,24 +38,31 @@ on:
       - 'gradle/**'
       - 'gradlew'
       - 'gradlew.bat'
+      - 'magisk/aosp/**'
       - '.github/workflows/manual-magisk-build.yml'
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version name used by the Magisk module APK (e.g. 26.07); leave empty to derive it from git'
+        description: 'Version name of the module APK (e.g. 26.07); the short git hash is appended to the module version. Leave empty to derive it from git'
+        required: false
+        default: ''
+      version_code:
+        description: 'Version code used by the Magisk module APK (e.g. 261200); leave empty to use the git commit count'
         required: false
         default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Publication replaces the rolling `magisk-aosp-dev` asset, so do not cancel a
+  # run that may be in the middle of overwriting it.
+  cancel-in-progress: false
 
 jobs:
   build_magisk:
     name: Build Magisk Module APK
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: read
 
     steps:
@@ -77,16 +90,19 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Setup Signing Key
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -z "${KEYSTORE_BASE64}" ]; then
-            echo "WARNING: KEYSTORE_BASE64 secret is not set. Build will use debug keystore."
+            echo "WARNING: KEYSTORE_BASE64 secret is not set. Build will use debug keystore and will not be published."
+            echo "available=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p keystore
           echo "${KEYSTORE_BASE64}" | base64 --decode > keystore/magisk.jks
           echo "KEYSTORE_FILE=keystore/magisk.jks" >> "$GITHUB_ENV"
+          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Build Magisk Module APKs
         env:
@@ -95,15 +111,103 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
         run: |
-          if [ -n "${{ inputs.version_name }}" ]; then
-            ./gradlew assembleStableRelease \
-              -PAPP_ID="com.android.packageinstaller" \
-              -PVERSION_NAME="${{ inputs.version_name }}"
-          else
-            ./gradlew assembleStableRelease \
-              -PAPP_ID="com.android.packageinstaller"
+          args=(assembleStableRelease -PAPP_ID="com.android.packageinstaller")
+          if [ -n "${INPUT_VERSION_NAME}" ]; then
+            args+=(-PVERSION_NAME="${INPUT_VERSION_NAME}")
           fi
+          if [ -n "${INPUT_VERSION_CODE}" ]; then
+            args+=(-PVERSION_CODE="${INPUT_VERSION_CODE}")
+          fi
+          ./gradlew "${args[@]}"
+
+      - name: Package Magisk Module (AOSP)
+        id: package
+        run: |
+          set -euo pipefail
+
+          mapfile -t apks < <(find app/build/outputs/apk -type f -path '*/release/*.apk')
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "ERROR: expected exactly one release APK, found ${#apks[@]}" >&2
+            exit 1
+          fi
+          apk_path="${apks[0]}"
+          metadata_path="$(dirname "${apk_path}")/output-metadata.json"
+          if [ ! -f "${metadata_path}" ]; then
+            echo "ERROR: ${metadata_path} not found" >&2
+            exit 1
+          fi
+
+          apk_name="$(basename "${apk_path}")"
+          app_id="$(jq -r '.applicationId' "${metadata_path}")"
+          version_name="$(jq -r --arg file "${apk_name}" '.elements[] | select(.outputFile == $file) | .versionName' "${metadata_path}")"
+          version_code="$(jq -r --arg file "${apk_name}" '.elements[] | select(.outputFile == $file) | .versionCode' "${metadata_path}")"
+
+          echo "Packaging ${app_id} ${version_name} (${version_code})"
+          if [ "${app_id}" != "com.android.packageinstaller" ]; then
+            echo "ERROR: unexpected applicationId ${app_id}" >&2
+            exit 1
+          fi
+          if ! [[ "${version_name}" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "ERROR: version name '${version_name}' contains unsupported characters" >&2
+            exit 1
+          fi
+          if ! [[ "${version_code}" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: version code '${version_code}' is not an integer" >&2
+            exit 1
+          fi
+
+          # Keep dev builds distinguishable in the Magisk app, matching the
+          # `YY.MM.<hash>` tag style used for unstable releases.
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          module_version="${version_name}.${short_sha}"
+
+          module_dir="${RUNNER_TEMP}/magisk-module-aosp"
+          rm -rf "${module_dir}"
+          mkdir -p "${module_dir}"
+          cp -a magisk/aosp/. "${module_dir}/"
+          # update.json/changelog.md live beside the template, but they are
+          # update-channel metadata and must not ship inside the module.
+          rm -f "${module_dir}/update.json" "${module_dir}/changelog.md"
+          chmod 0755 "${module_dir}"/*.sh
+          install -m 0644 "${apk_path}" \
+            "${module_dir}/system/priv-app/PackageInstaller/PackageInstaller.apk"
+          sed -i \
+            -e "s|@VERSION_NAME@|${module_version}|g" \
+            -e "s|@VERSION_CODE@|${version_code}|g" \
+            "${module_dir}/module.prop"
+          # Point update checks at the repository that actually published this
+          # build instead of the URL baked into the template.
+          sed -i "s|^updateJson=.*|updateJson=https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/magisk/aosp/update.json|" \
+            "${module_dir}/module.prop"
+          if grep -q '@' "${module_dir}/module.prop"; then
+            echo "ERROR: unreplaced placeholder left in module.prop" >&2
+            exit 1
+          fi
+
+          out_dir="${RUNNER_TEMP}/magisk-out"
+          rm -rf "${out_dir}"
+          mkdir -p "${out_dir}"
+          module_zip="${out_dir}/InstallerX-Revived-AOSP-${module_version}.zip"
+          (cd "${module_dir}" && zip -r -9 "${module_zip}" *)
+          # Stable file name so update.json can point at one download URL that
+          # survives version bumps.
+          cp "${module_zip}" "${out_dir}/InstallerX-Revived-AOSP.zip"
+
+          # Reject an archive Magisk would not be able to install.
+          entries="$(unzip -Z1 "${module_zip}" | sed 's|^\./||')"
+          for required in module.prop customize.sh \
+            system/priv-app/PackageInstaller/PackageInstaller.apk; do
+            if ! grep -qx "${required}" <<< "${entries}"; then
+              echo "ERROR: ${module_zip} is missing ${required}" >&2
+              exit 1
+            fi
+          done
+
+          echo "module_version=${module_version}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Magisk Module APK
         uses: actions/upload-artifact@v7
@@ -113,3 +217,111 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           archive: false
+
+      - name: Upload Magisk Module
+        uses: actions/upload-artifact@v7
+        with:
+          name: magisk-module-aosp
+          path: ${{ runner.temp }}/magisk-out/InstallerX-Revived-AOSP-*.zip
+          if-no-files-found: error
+          retention-days: 90
+          archive: false
+
+      - name: Compose release body
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.available == 'true'
+        shell: bash
+        env:
+          MODULE_VERSION: ${{ steps.package.outputs.module_version }}
+        run: |
+          set -euo pipefail
+
+          # Static description lives in the repository so it is reviewed like
+          # code; the per-build facts are appended below it.
+          body="${RUNNER_TEMP}/release-body.md"
+          cat "magisk/RELEASE_NOTES.md" > "${body}"
+          {
+            echo
+            echo "---"
+            echo
+            echo "**This build:** ${MODULE_VERSION} from commit $(git rev-parse --short=7 HEAD)."
+            echo "**Runtime changelog:** [magisk/aosp/changelog.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/magisk/aosp/changelog.md)"
+          } >> "${body}"
+          echo "Release body composed from magisk/RELEASE_NOTES.md"
+
+      - name: Publish Magisk module pre-release
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.available == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          name: InstallerX Revived Magisk module (AOSP) dev build
+          tag_name: magisk-aosp-dev
+          prerelease: true
+          draft: false
+          generate_release_notes: false
+          body_path: ${{ runner.temp }}/release-body.md
+          files: ${{ runner.temp }}/magisk-out/InstallerX-Revived-AOSP.zip
+          overwrite_files: true
+          fail_on_unmatched_files: true
+
+      - name: Sync module update manifest
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.available == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          manifest="magisk/aosp/update.json"
+          changelog="magisk/aosp/changelog.md"
+          module_version="${{ steps.package.outputs.module_version }}"
+          version_code="${{ steps.package.outputs.version_code }}"
+
+          # Everything committed after the last manifest sync is the changelog.
+          previous_build="$(git log -1 --format=%H -- "${manifest}" || true)"
+          if [ -n "${previous_build}" ] && [ "${previous_build}" != "${GITHUB_SHA}" ]; then
+            mapfile -t changes < <(git log --no-merges --pretty=format:'- %s (%h)' "${previous_build}..${GITHUB_SHA}")
+          else
+            changes=()
+          fi
+          if [ "${#changes[@]}" -eq 0 ]; then
+            changes=("- Rebuild of $(git rev-parse --short=7 HEAD) with no new commits since the previous published build.")
+          fi
+
+          {
+            echo "# Magisk module changelog"
+            echo
+            echo "## ${module_version}"
+            echo
+            printf '%s\n' "${changes[@]}"
+          } > "${changelog}"
+
+          cat > "${manifest}" <<JSON
+          {
+            "version": "${module_version}",
+            "versionCode": ${version_code},
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/magisk-aosp-dev/InstallerX-Revived-AOSP.zip",
+            "changelog": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/magisk/aosp/changelog.md"
+          }
+          JSON
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${manifest}" "${changelog}"
+          if git diff --cached --quiet; then
+            echo "Module update manifest is already up to date."
+            exit 0
+          fi
+          # The bot token never triggers another workflow run, and the marker
+          # keeps this commit out of any workflow that does honour skip markers.
+          git commit -m "chore(magisk): sync module update manifest [skip ci]"
+
+          remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for attempt in 1 2 3; do
+            if git push "${remote}" "HEAD:${GITHUB_REF_NAME}"; then
+              echo "Module update manifest pushed."
+              exit 0
+            fi
+            echo "Push rejected (attempt ${attempt}); rebasing onto origin/${GITHUB_REF_NAME}." >&2
+            git fetch "${remote}" "${GITHUB_REF_NAME}"
+            git rebase FETCH_HEAD
+          done
+          echo "ERROR: could not push the module update manifest" >&2
+          exit 1
