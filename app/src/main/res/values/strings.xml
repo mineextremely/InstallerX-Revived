@@ -300,7 +300,7 @@
     <string name="authorizer_customization">Authorizer Tweaks</string>
     <string name="authorizer_customization_desc">Fine-tune options for supported authorizers</string>
     <string name="config_try_multiple_authorizers_on_install">Smart authorization</string>
-    <string name="config_try_multiple_authorizers_on_install_desc">When the authorizer selected by the profile is unavailable, try enabled authorizers in order</string>
+    <string name="config_try_multiple_authorizers_on_install_desc">When the authorizer selected for installation or uninstallation is unavailable, try enabled authorizers in order</string>
     <string name="lab_respect_platform_install_policy">Respect Platform Install Policy</string>
     <string name="lab_respect_platform_install_policy_desc">Apply Android PackageInstaller source permission and user restriction checks before installing. Not available for Dhizuku or no-privilege installs</string>
     <string name="config_smart_authorizer_fallback_list">Fallback authorizer list</string>
@@ -608,7 +608,8 @@
     <string name="installer_live_channel_short_text_install_failed">Failed</string>
     <string name="installer_uninstall_app">Uninstall App</string>
     <string name="installer_uninstalling">Uninstalling</string>
-    <string name="uninstall_authorizer_tip">Uninstaller always use authorizer set in default profile</string>
+    <string name="uninstall_authorizer">Uninstall authorizer</string>
+    <string name="uninstall_authorizer_default">Follow default profile</string>
     <string name="uninstall_keep_data">Keep Data</string>
     <string name="uninstall_keep_data_desc">App data and cache will be retained</string>
     <string name="uninstall_all_users">For All Users</string>
@@ -702,6 +703,7 @@
     <string name="installer_module_author_label">Author: </string>
     <string name="exception_install_failed_unknown">Unknown error</string>
     <string name="exception_install_failed_all_authorizers_failed">All authorizers failed</string>
+    <string name="exception_install_failed_result_timeout">The system did not report an installation result in time. Check whether the app was installed before trying again</string>
     <string name="exception_resolve_failed">Resolve URI failed</string>
     <string name="exception_resolve_failed_link_not_valid">This link does not contain a valid file</string>
     <string name="exception_resolve_failed_range_required">Stream only mode requires a stable, seekable HTTP range source</string>
@@ -768,9 +770,11 @@
     <string name="exception_uninstall_failed_internal_error">Package Manager internal error</string>
     <string name="exception_uninstall_failed_aborted">Uninstallation cancelled by user</string>
     <string name="exception_uninstall_failed_device_policy">Uninstallation blocked by device policy</string>
+    <string name="exception_uninstall_failed_user_restricted">The system blocked the uninstallation of this app</string>
     <string name="exception_uninstall_failed_owner_blocked">Uninstallation blocked by owner</string>
     <string name="exception_uninstall_failed_used_shared_library">Uninstallation blocked because the app is used as a shared library</string>
     <string name="exception_uninstall_failed_app_pinned">Uninstallation blocked because the app is pinned</string>
+    <string name="exception_uninstall_failed_result_timeout">The system did not report an uninstallation result in time. Check whether the app was uninstalled before trying again</string>
     <string name="exception_package_manager_name_not_found">Package name not found</string>
     <string name="exception_shizuku_not_work">Please activate Sui or Shizuku and grant permission</string>
     <string name="exception_dhizuku_not_work">Please activate Dhizuku and grant permission</string>
