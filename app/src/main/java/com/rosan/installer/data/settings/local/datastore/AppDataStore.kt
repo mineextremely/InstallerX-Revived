@@ -154,6 +154,10 @@ class AppDataStore(private val dataStore: DataStore<Preferences>, private val js
             register(booleanPreferencesKey("try_multiple_authorizers_on_install"), PreferenceValueType.BOOLEAN)
         val SMART_AUTHORIZER_CANDIDATES =
             register(stringPreferencesKey("smart_authorizer_candidates"), PreferenceValueType.STRING)
+        val SHOW_ARCHITECTURE_INFO =
+            register(booleanPreferencesKey("show_architecture_info"), PreferenceValueType.BOOLEAN)
+        val SCAN_BUNDLE_ARCHITECTURES =
+            register(booleanPreferencesKey("scan_bundle_architectures"), PreferenceValueType.BOOLEAN)
         val DETECT_XPOSED_MODULE =
             register(booleanPreferencesKey("detect_xposed_module"), PreferenceValueType.BOOLEAN)
         val QUICK_OPEN_LSPOSED =
@@ -188,8 +192,6 @@ class AppDataStore(private val dataStore: DataStore<Preferences>, private val js
             register(booleanPreferencesKey("lab_show_install_initiator"), PreferenceValueType.BOOLEAN)
         val LAB_INSTALL_WITHOUT_USER_ACTION =
             register(booleanPreferencesKey("lab_install_without_user_action"), PreferenceValueType.BOOLEAN)
-        val LAB_RESPECT_PLATFORM_INSTALL_POLICY =
-            register(booleanPreferencesKey("lab_respect_platform_install_policy"), PreferenceValueType.BOOLEAN)
         val LAB_SHIZUKU_NON_ADB_INSTALL =
             register(booleanPreferencesKey("lab_shizuku_non_adb_install"), PreferenceValueType.BOOLEAN)
         val LAB_ENABLE_ABI_OVERRIDE =

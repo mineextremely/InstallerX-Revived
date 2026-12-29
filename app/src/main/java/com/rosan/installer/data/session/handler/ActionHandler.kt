@@ -374,11 +374,16 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         val checkSourceStamp = appSettingsRepo.getBoolean(BooleanSetting.CheckSourceStamp, true).first()
         Timber.d("[id=$sessionId] Source stamp analysis enabled: $checkSourceStamp")
 
+        val scanNestedArchitectures = appSettingsRepo.getBoolean(BooleanSetting.ShowArchitectureInfo, true).first() &&
+            appSettingsRepo.getBoolean(BooleanSetting.ScanBundleArchitectures, true).first()
+        Timber.d("[id=$sessionId] Nested architecture scan enabled: $scanNestedArchitectures")
+
         val extra = AnalyseExtraEntity(
             cacheDirectory = cacheDirectory,
             isModuleFlashEnabled = isModuleEnabled,
             checkAppSignature = checkAppSignature,
             checkSourceStamp = checkSourceStamp,
+            scanNestedArchitectures = scanNestedArchitectures,
         )
 
         val materializedSources = mutableSetOf<AnalysisMaterializationKey>()
@@ -732,7 +737,7 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         if (!isCallerVerified) {
             Timber.w(
                 "[id=$sessionId] Caller identity is unavailable for platform session " +
-                    "$sysSessionId; requiring an explicit user decision.",
+                    "$sysSessionId; relying on its recorded installer ${unresolvedDetails.installerPackageName}.",
             )
         }
         val details = unresolvedDetails.copy(isCallerVerified = isCallerVerified)
@@ -760,10 +765,12 @@ class ActionHandler(override val scope: CoroutineScope, override val session: In
         session.confirmationDetails.value = details
         session.confirmationState.value = ConfirmationState.AwaitingDecision(details)
 
-        val canAutoApproveSession =
-            isCallerVerified &&
-                session.config.autoApproveSession &&
-                !appSettingsRepo.getBoolean(BooleanSetting.LabRespectPlatformInstallPolicy, false).first()
+        val canAutoApproveSession = shouldAutoApproveSession(
+            requestType = requestType,
+            isCallerVerified = isCallerVerified,
+            installerPackageName = details.installerPackageName,
+            configAutoApproveSession = session.config.autoApproveSession,
+        )
 
         if (canAutoApproveSession) {
             Timber.d("[id=$sessionId] resolveConfirmInstall: Auto approving system session $sysSessionId.")
@@ -1096,6 +1103,25 @@ internal fun shouldRequireInstallBiometricAuth(
     BiometricAuthMode.Enable -> true
     BiometricAuthMode.FollowConfig -> configRequireBiometricAuth
 }
+
+/**
+ * Decides whether a session is approved without asking the user.
+ *
+ * The confirmation caller is usually unknown: the platform has no API for it before Android 14 and
+ * hides it afterwards unless the caller shares its identity. The installer recorded in the session
+ * is enough in that case. The profile is matched against it, and the system only lets apps holding
+ * INSTALL_PACKAGES record a package other than their own. Without it the profile comes from the
+ * spoofable referrer, so the user has to decide. Pre-approval always needs a verified caller.
+ *
+ * A known caller that does not own the session is rejected before this point.
+ */
+internal fun shouldAutoApproveSession(
+    requestType: ConfirmationRequestType,
+    isCallerVerified: Boolean,
+    installerPackageName: String?,
+    configAutoApproveSession: Boolean,
+): Boolean = configAutoApproveSession &&
+    (isCallerVerified || requestType != ConfirmationRequestType.PRE_APPROVAL && !installerPackageName.isNullOrBlank())
 
 /**
  * Session confirmation requires biometric auth only for manual approvals of external sessions.
